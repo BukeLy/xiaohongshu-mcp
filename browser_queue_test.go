@@ -30,6 +30,28 @@ func TestQueueBrowserWaitsForRelease(t *testing.T) {
 	}
 }
 
+func TestQueueBrowserWatchdog(t *testing.T) {
+	defer func(h time.Duration, f func()) { maxBrowserHold, browserStuck = h, f }(maxBrowserHold, browserStuck)
+	stuck := make(chan struct{}, 1)
+	maxBrowserHold = 50 * time.Millisecond
+	browserStuck = func() { stuck <- struct{}{} }
+
+	queueBrowser(noBrowser).release()
+	select {
+	case <-stuck:
+		t.Fatal("按时归还了，却被当成卡死")
+	case <-time.After(150 * time.Millisecond):
+	}
+
+	held := queueBrowser(noBrowser)
+	defer held.release()
+	select {
+	case <-stuck:
+	case <-time.After(time.Second):
+		t.Fatal("占用超时没有触发 browserStuck")
+	}
+}
+
 func TestQueueBrowserReleasesWhenLaunchPanics(t *testing.T) {
 	func() {
 		defer func() { _ = recover() }()

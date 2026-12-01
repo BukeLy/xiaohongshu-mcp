@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"runtime/debug"
 	"sync"
 	"time"
 
@@ -111,7 +112,6 @@ func (s *XiaohongshuService) CheckLoginStatus(ctx context.Context) (*LoginStatus
 	defer b.Close()
 
 	page := b.NewPage()
-	defer page.Close()
 
 	loginAction := xiaohongshu.NewLogin(page)
 
@@ -284,7 +284,6 @@ func (s *XiaohongshuService) publishContent(ctx context.Context, content xiaohon
 	defer b.Close()
 
 	page := b.NewPage()
-	defer page.Close()
 
 	action, err := xiaohongshu.NewPublishImageAction(page)
 	if err != nil {
@@ -364,7 +363,6 @@ func (s *XiaohongshuService) publishVideo(ctx context.Context, content xiaohongs
 	defer b.Close()
 
 	page := b.NewPage()
-	defer page.Close()
 
 	action, err := xiaohongshu.NewPublishVideoAction(page)
 	if err != nil {
@@ -380,7 +378,6 @@ func (s *XiaohongshuService) ListFeeds(ctx context.Context) (*FeedsListResponse,
 	defer b.Close()
 
 	page := b.NewPage()
-	defer page.Close()
 
 	action := xiaohongshu.NewFeedsListAction(page)
 
@@ -403,7 +400,6 @@ func (s *XiaohongshuService) SearchFeeds(ctx context.Context, keyword string, fi
 	defer b.Close()
 
 	page := b.NewPage()
-	defer page.Close()
 
 	action := xiaohongshu.NewSearchAction(page)
 
@@ -431,7 +427,6 @@ func (s *XiaohongshuService) GetFeedDetailWithConfig(ctx context.Context, feedID
 	defer b.Close()
 
 	page := b.NewPage()
-	defer page.Close()
 
 	action := xiaohongshu.NewFeedDetailAction(page)
 
@@ -459,7 +454,6 @@ func (s *XiaohongshuService) UserProfile(ctx context.Context, userID, xsecToken,
 	defer b.Close()
 
 	page := b.NewPage()
-	defer page.Close()
 
 	action := xiaohongshu.NewUserProfileAction(page)
 
@@ -483,7 +477,6 @@ func (s *XiaohongshuService) PostCommentToFeed(ctx context.Context, feedID, xsec
 	defer b.Close()
 
 	page := b.NewPage()
-	defer page.Close()
 
 	action := xiaohongshu.NewCommentFeedAction(page)
 
@@ -500,7 +493,6 @@ func (s *XiaohongshuService) LikeFeed(ctx context.Context, feedID, xsecToken str
 	defer b.Close()
 
 	page := b.NewPage()
-	defer page.Close()
 
 	action := xiaohongshu.NewLikeAction(page)
 	if err := action.Like(ctx, feedID, xsecToken); err != nil {
@@ -515,7 +507,6 @@ func (s *XiaohongshuService) UnlikeFeed(ctx context.Context, feedID, xsecToken s
 	defer b.Close()
 
 	page := b.NewPage()
-	defer page.Close()
 
 	action := xiaohongshu.NewLikeAction(page)
 	if err := action.Unlike(ctx, feedID, xsecToken); err != nil {
@@ -530,7 +521,6 @@ func (s *XiaohongshuService) FavoriteFeed(ctx context.Context, feedID, xsecToken
 	defer b.Close()
 
 	page := b.NewPage()
-	defer page.Close()
 
 	action := xiaohongshu.NewFavoriteAction(page)
 	if err := action.Favorite(ctx, feedID, xsecToken); err != nil {
@@ -545,7 +535,6 @@ func (s *XiaohongshuService) UnfavoriteFeed(ctx context.Context, feedID, xsecTok
 	defer b.Close()
 
 	page := b.NewPage()
-	defer page.Close()
 
 	action := xiaohongshu.NewFavoriteAction(page)
 	if err := action.Unfavorite(ctx, feedID, xsecToken); err != nil {
@@ -560,7 +549,6 @@ func (s *XiaohongshuService) ReplyCommentToFeed(ctx context.Context, feedID, xse
 	defer b.Close()
 
 	page := b.NewPage()
-	defer page.Close()
 
 	action := xiaohongshu.NewCommentFeedAction(page)
 
@@ -583,7 +571,6 @@ func (s *XiaohongshuService) GetUnreadCount(ctx context.Context) (*xiaohongshu.N
 	defer b.Close()
 
 	page := b.NewPage()
-	defer page.Close()
 
 	return xiaohongshu.NewNotificationAction(page).UnreadCount(ctx)
 }
@@ -599,7 +586,6 @@ func (s *XiaohongshuService) ListNotifications(ctx context.Context, tab string, 
 	defer b.Close()
 
 	page := b.NewPage()
-	defer page.Close()
 
 	return xiaohongshu.NewNotificationAction(page).List(ctx, parsed, limit)
 }
@@ -610,7 +596,6 @@ func (s *XiaohongshuService) GetCreatorStats(ctx context.Context, days int) (*xi
 	defer b.Close()
 
 	page := b.NewPage()
-	defer page.Close()
 
 	return xiaohongshu.NewCreatorStatsAction(page).Overview(ctx, days)
 }
@@ -621,7 +606,6 @@ func (s *XiaohongshuService) GetNoteStats(ctx context.Context, noteID string) (*
 	defer b.Close()
 
 	page := b.NewPage()
-	defer page.Close()
 
 	return xiaohongshu.NewCreatorStatsAction(page).Note(ctx, noteID)
 }
@@ -632,7 +616,6 @@ func (s *XiaohongshuService) LikeNotification(ctx context.Context, commentID str
 	defer b.Close()
 
 	page := b.NewPage()
-	defer page.Close()
 
 	return xiaohongshu.NewNotificationAction(page).Like(ctx, commentID, unlike)
 }
@@ -643,7 +626,6 @@ func (s *XiaohongshuService) ReplyNotification(ctx context.Context, commentID, c
 	defer b.Close()
 
 	page := b.NewPage()
-	defer page.Close()
 
 	return xiaohongshu.NewNotificationAction(page).Reply(ctx, commentID, content)
 }
@@ -653,7 +635,19 @@ func (s *XiaohongshuService) ReplyNotification(ctx context.Context, commentID, c
 // 并发几个就会把内存吃光、全部超时。
 var browserSlot = make(chan struct{}, 1)
 
+// maxBrowserHold 一次占用浏览器的上限，超过就当卡死。正常最慢的操作（加载全部评论、发视频）约 10 分钟。
+var maxBrowserHold = 30 * time.Minute
+
+// browserStuck 占用超时时调用：打出全部 goroutine 栈后退出，靠容器重启恢复。
+// 只还名额不行：卡住的 Chrome 还占着内存，再起一个，1 GiB 的容器扛不住。
+var browserStuck = func() {
+	debug.SetTraceback("all")
+	panic(fmt.Sprintf("浏览器占用超过 %s 未归还，退出重启", maxBrowserHold))
+}
+
 // queuedBrowser 关闭时归还名额。
+// 调用方不要再 defer page.Close()：Close 会连页面一起关掉，而 rod 的 Page.Close
+// 用不带超时的 ctx 等 TargetDestroyed，页面卡住时会永远等下去，名额就还不回来（2026-12-01 线上实测）。
 type queuedBrowser struct {
 	*headless_browser.Browser
 	release func()
@@ -676,7 +670,11 @@ func newBrowser() *queuedBrowser {
 // queueBrowser 拿到名额再启动；启动 panic 时归还名额，否则后面的请求会永远等下去。
 func queueBrowser(launch func() *headless_browser.Browser) *queuedBrowser {
 	browserSlot <- struct{}{}
-	release := sync.OnceFunc(func() { <-browserSlot })
+	watchdog := time.AfterFunc(maxBrowserHold, browserStuck)
+	release := sync.OnceFunc(func() {
+		watchdog.Stop()
+		<-browserSlot
+	})
 
 	launched := false
 	defer func() {
@@ -711,7 +709,6 @@ func withBrowserPage(fn func(*rod.Page) error) error {
 	defer b.Close()
 
 	page := b.NewPage()
-	defer page.Close()
 
 	return fn(page)
 }
