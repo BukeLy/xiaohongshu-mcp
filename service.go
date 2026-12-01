@@ -23,6 +23,7 @@ import (
 // XiaohongshuService 小红书业务服务
 type XiaohongshuService struct {
 	logins loginSessions
+	writes recentWrites
 }
 
 // NewXiaohongshuService 创建小红书服务实例
@@ -262,7 +263,8 @@ func (s *XiaohongshuService) PublishContent(ctx context.Context, req *PublishReq
 		Products:     req.Products,
 	}
 
-	if err := s.publishContent(ctx, content); err != nil {
+	dup, err := s.publishContent(ctx, content)
+	if err != nil {
 		logrus.Errorf("发布内容失败: title=%s %v", content.Title, err)
 		return nil, err
 	}
@@ -272,7 +274,7 @@ func (s *XiaohongshuService) PublishContent(ctx context.Context, req *PublishReq
 		Content: req.Content,
 		Images:  len(imagePaths),
 		AtUsers: req.AtUsers,
-		Status:  "发布完成",
+		Status:  publishStatus(dup),
 	}
 
 	return response, nil
@@ -284,22 +286,37 @@ func (s *XiaohongshuService) processImages(images []string) ([]string, error) {
 	return processor.ProcessImages(images)
 }
 
-// publishContent 执行内容发布
-func (s *XiaohongshuService) publishContent(ctx context.Context, content xiaohongshu.PublishImageContent) error {
+// publishContent 执行内容发布；dup 为 true 表示是重试请求，已跳过。
+func (s *XiaohongshuService) publishContent(ctx context.Context, content xiaohongshu.PublishImageContent) (dup bool, err error) {
 	b, err := newBrowser(ctx)
 	if err != nil {
-		return err
+		return false, err
 	}
 	defer b.Close()
+
+	key := writeKey("publish", content.Title, content.Content)
+	if s.writes.seen(key) {
+		return true, nil
+	}
 
 	page := b.NewPage()
 
 	action, err := xiaohongshu.NewPublishImageAction(page)
 	if err != nil {
-		return err
+		return false, err
 	}
+	if err := action.Publish(ctx, content); err != nil {
+		return false, err
+	}
+	s.writes.add(key)
+	return false, nil
+}
 
-	return action.Publish(ctx, content)
+func publishStatus(dup bool) string {
+	if dup {
+		return dupMessage
+	}
+	return "发布完成"
 }
 
 // PublishVideo 发布视频（本地文件）
@@ -353,7 +370,8 @@ func (s *XiaohongshuService) PublishVideo(ctx context.Context, req *PublishVideo
 		Products:     req.Products,
 	}
 
-	if err := s.publishVideo(ctx, content); err != nil {
+	dup, err := s.publishVideo(ctx, content)
+	if err != nil {
 		return nil, err
 	}
 
@@ -361,27 +379,35 @@ func (s *XiaohongshuService) PublishVideo(ctx context.Context, req *PublishVideo
 		Title:   req.Title,
 		Content: req.Content,
 		Video:   req.Video,
-		Status:  "发布完成",
+		Status:  publishStatus(dup),
 	}
 	return resp, nil
 }
 
-// publishVideo 执行视频发布
-func (s *XiaohongshuService) publishVideo(ctx context.Context, content xiaohongshu.PublishVideoContent) error {
+// publishVideo 执行视频发布；dup 为 true 表示是重试请求，已跳过。
+func (s *XiaohongshuService) publishVideo(ctx context.Context, content xiaohongshu.PublishVideoContent) (dup bool, err error) {
 	b, err := newBrowser(ctx)
 	if err != nil {
-		return err
+		return false, err
 	}
 	defer b.Close()
+
+	key := writeKey("publish", content.Title, content.Content)
+	if s.writes.seen(key) {
+		return true, nil
+	}
 
 	page := b.NewPage()
 
 	action, err := xiaohongshu.NewPublishVideoAction(page)
 	if err != nil {
-		return err
+		return false, err
 	}
-
-	return action.PublishVideo(ctx, content)
+	if err := action.PublishVideo(ctx, content); err != nil {
+		return false, err
+	}
+	s.writes.add(key)
+	return false, nil
 }
 
 // ListFeeds 获取Feeds列表
@@ -503,6 +529,11 @@ func (s *XiaohongshuService) PostCommentToFeed(ctx context.Context, feedID, xsec
 	}
 	defer b.Close()
 
+	key := writeKey("comment", feedID, content)
+	if s.writes.seen(key) {
+		return &PostCommentResponse{FeedID: feedID, Success: true, Message: dupMessage}, nil
+	}
+
 	page := b.NewPage()
 
 	action := xiaohongshu.NewCommentFeedAction(page)
@@ -510,6 +541,7 @@ func (s *XiaohongshuService) PostCommentToFeed(ctx context.Context, feedID, xsec
 	if err := action.PostComment(ctx, feedID, xsecToken, content); err != nil {
 		return nil, err
 	}
+	s.writes.add(key)
 
 	return &PostCommentResponse{FeedID: feedID, Success: true, Message: "评论发表成功"}, nil
 }
@@ -590,6 +622,12 @@ func (s *XiaohongshuService) ReplyCommentToFeed(ctx context.Context, feedID, xse
 	}
 	defer b.Close()
 
+	// 与 ReplyNotification 共用 key：同一条评论从哪个入口回复都算一次。
+	key := writeKey("reply", commentID, content)
+	if s.writes.seen(key) {
+		return &ReplyCommentResponse{FeedID: feedID, TargetCommentID: commentID, TargetUserID: userID, Success: true, Message: dupMessage}, nil
+	}
+
 	page := b.NewPage()
 
 	action := xiaohongshu.NewCommentFeedAction(page)
@@ -597,6 +635,7 @@ func (s *XiaohongshuService) ReplyCommentToFeed(ctx context.Context, feedID, xse
 	if err := action.ReplyToComment(ctx, feedID, xsecToken, commentID, userID, content); err != nil {
 		return nil, err
 	}
+	s.writes.add(key)
 
 	return &ReplyCommentResponse{
 		FeedID:          feedID,
@@ -685,9 +724,19 @@ func (s *XiaohongshuService) ReplyNotification(ctx context.Context, commentID, c
 	}
 	defer b.Close()
 
+	key := writeKey("reply", commentID, content)
+	if s.writes.seen(key) {
+		return &xiaohongshu.NotificationReplyResult{CommentID: commentID, Content: content}, nil
+	}
+
 	page := b.NewPage()
 
-	return xiaohongshu.NewNotificationAction(page).Reply(ctx, commentID, content)
+	res, err := xiaohongshu.NewNotificationAction(page).Reply(ctx, commentID, content)
+	if err != nil {
+		return nil, err
+	}
+	s.writes.add(key)
+	return res, nil
 }
 
 // browserSlot 让同一时刻只开一个浏览器，多余的请求排队。
