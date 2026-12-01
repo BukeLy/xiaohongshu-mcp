@@ -1,6 +1,8 @@
 package main
 
 import (
+	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -9,11 +11,17 @@ import (
 
 func noBrowser() *headless_browser.Browser { return nil }
 
+// take 用不会取消的 ctx 拿名额。
+func take() *queuedBrowser {
+	b, _ := queueBrowser(context.Background(), noBrowser)
+	return b
+}
+
 func TestQueueBrowserWaitsForRelease(t *testing.T) {
-	first := queueBrowser(noBrowser)
+	first := take()
 
 	got := make(chan *queuedBrowser)
-	go func() { got <- queueBrowser(noBrowser) }()
+	go func() { got <- take() }()
 
 	select {
 	case <-got:
@@ -30,20 +38,60 @@ func TestQueueBrowserWaitsForRelease(t *testing.T) {
 	}
 }
 
+func TestQueueBrowserGivesUpWhenCanceled(t *testing.T) {
+	// 排队中被取消：立刻放弃。
+	held := take()
+	ctx, cancel := context.WithCancel(context.Background())
+	errc := make(chan error)
+	go func() {
+		_, err := queueBrowser(ctx, noBrowser)
+		errc <- err
+	}()
+	cancel()
+	select {
+	case err := <-errc:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("想要 context.Canceled，拿到 %v", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("请求取消后仍在排队")
+	}
+	held.release()
+
+	// 已取消且名额空闲：也不能启动。select 随机选分支，多试几次。
+	for range 20 {
+		if _, err := queueBrowser(ctx, noBrowser); err == nil {
+			t.Fatal("请求已取消，仍拿到了浏览器")
+		}
+	}
+
+	// 取消的请求没有占走名额。
+	done := make(chan struct{})
+	go func() {
+		take().release()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("取消的请求占走了名额")
+	}
+}
+
 func TestQueueBrowserWatchdog(t *testing.T) {
 	defer func(h time.Duration, f func()) { maxBrowserHold, browserStuck = h, f }(maxBrowserHold, browserStuck)
 	stuck := make(chan struct{}, 1)
 	maxBrowserHold = 50 * time.Millisecond
 	browserStuck = func() { stuck <- struct{}{} }
 
-	queueBrowser(noBrowser).release()
+	take().release()
 	select {
 	case <-stuck:
 		t.Fatal("按时归还了，却被当成卡死")
 	case <-time.After(150 * time.Millisecond):
 	}
 
-	held := queueBrowser(noBrowser)
+	held := take()
 	defer held.release()
 	select {
 	case <-stuck:
@@ -55,12 +103,12 @@ func TestQueueBrowserWatchdog(t *testing.T) {
 func TestQueueBrowserReleasesWhenLaunchPanics(t *testing.T) {
 	func() {
 		defer func() { _ = recover() }()
-		queueBrowser(func() *headless_browser.Browser { panic("launch failed") })
+		queueBrowser(context.Background(), func() *headless_browser.Browser { panic("launch failed") })
 	}()
 
 	done := make(chan struct{})
 	go func() {
-		queueBrowser(noBrowser).release()
+		take().release()
 		close(done)
 	}()
 	select {
