@@ -2,6 +2,7 @@ package downloader
 
 import (
 	"fmt"
+	"os"
 
 	"github.com/xpzouying/xiaohongshu-mcp/configs"
 )
@@ -21,8 +22,8 @@ func NewImageProcessor() *ImageProcessor {
 // ProcessImages 处理图片列表，返回本地文件路径
 // 支持两种输入格式：
 // 1. URL格式 (http/https开头) - 自动下载到本地
-// 2. 本地文件路径 - 直接使用
-// 保持原始图片顺序，如果下载失败直接返回错误
+// 2. 本地文件路径 - 确认文件存在后使用
+// 保持原始图片顺序，任何一张不可用都直接返回错误
 func (p *ImageProcessor) ProcessImages(images []string) ([]string, error) {
 	localPaths := make([]string, 0, len(images))
 
@@ -36,7 +37,9 @@ func (p *ImageProcessor) ProcessImages(images []string) ([]string, error) {
 			}
 			localPaths = append(localPaths, localPath)
 		} else {
-			// 本地路径直接使用
+			if err := checkLocalImage(image); err != nil {
+				return nil, err
+			}
 			localPaths = append(localPaths, image)
 		}
 	}
@@ -46,4 +49,16 @@ func (p *ImageProcessor) ProcessImages(images []string) ([]string, error) {
 	}
 
 	return localPaths, nil
+}
+
+// checkLocalImage 确认图片在本机可用。MCP 部署在远端时，客户端常误传自己机器上的路径。
+func checkLocalImage(path string) error {
+	info, err := os.Stat(path)
+	if err != nil {
+		return fmt.Errorf("图片文件不可用，需要是 MCP 服务所在机器上的路径，或改用 HTTP/HTTPS 链接: %w", err)
+	}
+	if info.IsDir() {
+		return fmt.Errorf("图片路径是目录，不是文件: %s", path)
+	}
+	return nil
 }

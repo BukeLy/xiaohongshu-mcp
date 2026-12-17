@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"log/slog"
 	"math/rand"
-	"os"
 	"regexp"
 	"strings"
 	"time"
@@ -278,18 +277,8 @@ func isElementBlocked(elem *rod.Element) (bool, error) {
 }
 
 func uploadImages(page *rod.Page, imagesPaths []string) error {
-	validPaths := make([]string, 0, len(imagesPaths))
-	for _, path := range imagesPaths {
-		if _, err := os.Stat(path); os.IsNotExist(err) {
-			logrus.Warnf("图片文件不存在: %s", path)
-			continue
-		}
-		validPaths = append(validPaths, path)
-		logrus.Infof("获取有效图片：%s", path)
-	}
-
 	// 逐张上传：每张上传后等待预览出现，再上传下一张
-	for i, path := range validPaths {
+	for i, path := range imagesPaths {
 		uploadInput, err := findImageUploadInput(page, i == 0)
 		if err != nil {
 			return errors.Wrapf(err, "查找上传输入框失败(第%d张)", i+1)
