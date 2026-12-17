@@ -125,6 +125,22 @@ type NoteStatsArgs struct {
 	NoteID string `json:"note_id" jsonschema:"笔记ID，可从 get_creator_stats 的 notes[].note_id 或 get_my_profile 获取"`
 }
 
+// ListMyNotesArgs 我的笔记列表参数
+type ListMyNotesArgs struct {
+	Limit int `json:"limit,omitempty" jsonschema:"最多返回多少篇，默认20。要确认某篇是否存在，把它设得大于笔记总数，直到返回 complete=true"`
+}
+
+// ChatMessagesArgs 读取私信参数
+type ChatMessagesArgs struct {
+	UserID string `json:"user_id" jsonschema:"对方的用户ID，从 list_chats、list_notifications 或笔记评论里获取"`
+}
+
+// SendChatMessageArgs 发送私信参数
+type SendChatMessageArgs struct {
+	UserID  string `json:"user_id" jsonschema:"对方的用户ID，从 list_chats、list_notifications 或笔记评论里获取"`
+	Content string `json:"content" jsonschema:"文字内容，不能换行"`
+}
+
 // LikeNotificationArgs 通知点赞参数
 type LikeNotificationArgs struct {
 	CommentID string `json:"comment_id" jsonschema:"目标评论ID，从 list_notifications 的 comment_id 字段获取"`
@@ -604,7 +620,71 @@ func registerTools(server *mcp.Server, appServer *AppServer) {
 		}),
 	)
 
-	logrus.Infof("Registered %d MCP tools", 20)
+	// 工具 21: 我的笔记列表
+	mcp.AddTool(server,
+		&mcp.Tool{
+			Name:        "list_my_notes",
+			Description: "获取自己在创作者中心「笔记管理」里的笔记和状态：已发布、审核中、未通过、定时发布，以及可见范围、是否置顶、观看和互动数。发布报错或断线后，先用它确认笔记有没有建出来，再决定是否重发。complete=true 表示已列出全部笔记。",
+			Annotations: &mcp.ToolAnnotations{
+				Title:        "List My Notes",
+				ReadOnlyHint: true,
+			},
+		},
+		withPanicRecovery("list_my_notes", func(ctx context.Context, req *mcp.CallToolRequest, args ListMyNotesArgs) (*mcp.CallToolResult, any, error) {
+			result := appServer.handleListMyNotes(ctx, args.Limit)
+			return convertToMCPResult(result), nil, nil
+		}),
+	)
+
+	// 工具 22: 私信会话列表
+	mcp.AddTool(server,
+		&mcp.Tool{
+			Name:        "list_chats",
+			Description: "获取私信的私聊会话列表：对方 user_id、昵称、最后一条消息和未读数。不含群聊。不会清除未读标记。",
+			Annotations: &mcp.ToolAnnotations{
+				Title:        "List Chats",
+				ReadOnlyHint: true,
+			},
+		},
+		withPanicRecovery("list_chats", func(ctx context.Context, req *mcp.CallToolRequest, _ any) (*mcp.CallToolResult, any, error) {
+			result := appServer.handleListChats(ctx)
+			return convertToMCPResult(result), nil, nil
+		}),
+	)
+
+	// 工具 23: 读取私信
+	mcp.AddTool(server,
+		&mcp.Tool{
+			Name:        "get_chat_messages",
+			Description: "读取与某个用户的最近私信（最多 30 条，从旧到新），没聊过时返回空列表。非文字消息只返回摘要。注意：会把该会话标为已读。",
+			Annotations: &mcp.ToolAnnotations{
+				Title:        "Get Chat Messages",
+				ReadOnlyHint: true,
+			},
+		},
+		withPanicRecovery("get_chat_messages", func(ctx context.Context, req *mcp.CallToolRequest, args ChatMessagesArgs) (*mcp.CallToolResult, any, error) {
+			result := appServer.handleGetChatMessages(ctx, args.UserID)
+			return convertToMCPResult(result), nil, nil
+		}),
+	)
+
+	// 工具 24: 发送私信
+	mcp.AddTool(server,
+		&mcp.Tool{
+			Name:        "send_chat_message",
+			Description: "给某个用户发一条文字私信，没聊过的人也可以发。会真实发出，且无法通过本工具撤回，发送前应让用户确认对象和内容。返回发送后的会话。返回「未确认送达」时先用 get_chat_messages 核对，不要直接重发。",
+			Annotations: &mcp.ToolAnnotations{
+				Title:           "Send Chat Message",
+				DestructiveHint: boolPtr(true),
+			},
+		},
+		withPanicRecovery("send_chat_message", func(ctx context.Context, req *mcp.CallToolRequest, args SendChatMessageArgs) (*mcp.CallToolResult, any, error) {
+			result := appServer.handleSendChatMessage(ctx, args.UserID, args.Content)
+			return convertToMCPResult(result), nil, nil
+		}),
+	)
+
+	logrus.Infof("Registered %d MCP tools", 24)
 }
 
 // convertToMCPResult 将自定义的 MCPToolResult 转换为官方 SDK 的格式

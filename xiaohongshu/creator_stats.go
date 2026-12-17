@@ -360,7 +360,7 @@ func captureAPIs(ctx context.Context, page *rod.Page, pageURL string, paths ...s
 					missing = append(missing, path)
 				}
 			}
-			return nil, fmt.Errorf("等待创作者中心数据超时（%s），未拿到: %v", pageURL, missing)
+			return nil, fmt.Errorf("等待页面数据超时（%s），未拿到: %v", pageURL, missing)
 		}
 	}
 	humanize.Delay(ctx, humanize.Reading)
@@ -480,7 +480,14 @@ func creatorStatsPermissionError(message string) error {
 
 func matchCreatorAPI(raw string, paths []string) string {
 	u, err := url.Parse(raw)
-	if err != nil || u.Hostname() != "creator.xiaohongshu.com" || !slices.Contains(paths, u.Path) {
+	if err != nil || !slices.Contains(paths, u.Path) {
+		return ""
+	}
+	host := "creator.xiaohongshu.com"
+	if strings.HasPrefix(u.Path, "/api/im/") { // 私信接口在主站的 API 域名
+		host = "edith.xiaohongshu.com"
+	}
+	if u.Hostname() != host {
 		return ""
 	}
 	return u.Path

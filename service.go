@@ -703,6 +703,46 @@ func (s *XiaohongshuService) GetNoteStats(ctx context.Context, noteID string) (*
 	return xiaohongshu.NewCreatorStatsAction(page).Note(ctx, noteID)
 }
 
+// ListMyNotes 读取「笔记管理」里自己的笔记和状态
+func (s *XiaohongshuService) ListMyNotes(ctx context.Context, limit int) (*xiaohongshu.MyNoteList, error) {
+	b := newBrowser()
+	defer b.Close()
+
+	page := b.NewPage()
+
+	return xiaohongshu.NewCreatorNotesAction(page).List(ctx, limit)
+}
+
+// ListChats 获取私聊会话列表
+func (s *XiaohongshuService) ListChats(ctx context.Context) (*xiaohongshu.ChatList, error) {
+	b := newBrowser()
+	defer b.Close()
+
+	page := b.NewPage()
+
+	return xiaohongshu.NewChatAction(page).List(ctx)
+}
+
+// GetChatMessages 获取与某人的最近私信
+func (s *XiaohongshuService) GetChatMessages(ctx context.Context, userID string) (*xiaohongshu.ChatHistory, error) {
+	b := newBrowser()
+	defer b.Close()
+
+	page := b.NewPage()
+
+	return xiaohongshu.NewChatAction(page).History(ctx, userID)
+}
+
+// SendChatMessage 发送一条文字私信
+func (s *XiaohongshuService) SendChatMessage(ctx context.Context, userID, content string) (*xiaohongshu.ChatHistory, error) {
+	b := newBrowser()
+	defer b.Close()
+
+	page := b.NewPage()
+
+	return xiaohongshu.NewChatAction(page).Send(ctx, userID, content)
+}
+
 // LikeNotification 给通知里的评论点赞或取消点赞
 func (s *XiaohongshuService) LikeNotification(ctx context.Context, commentID string, unlike bool) (*xiaohongshu.NotificationLikeResult, error) {
 	b, err := newBrowser(ctx)

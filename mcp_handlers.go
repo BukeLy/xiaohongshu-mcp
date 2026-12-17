@@ -843,6 +843,66 @@ func (s *AppServer) handleGetNoteStats(ctx context.Context, noteID string) *MCPT
 	return marshalMCPResult(result, "获取笔记数据")
 }
 
+// handleListMyNotes 获取我的笔记列表
+func (s *AppServer) handleListMyNotes(ctx context.Context, limit int) *MCPToolResult {
+	logrus.Infof("MCP: 获取我的笔记列表 limit=%d", limit)
+
+	result, err := s.xiaohongshuService.ListMyNotes(ctx, limit)
+	if err != nil {
+		return &MCPToolResult{
+			Content: []MCPContent{{Type: "text", Text: "获取我的笔记列表失败: " + err.Error()}},
+			IsError: true,
+		}
+	}
+
+	return marshalMCPResult(result, "获取我的笔记列表")
+}
+
+// handleListChats 获取私信会话
+func (s *AppServer) handleListChats(ctx context.Context) *MCPToolResult {
+	logrus.Info("MCP: 获取私信会话")
+
+	result, err := s.xiaohongshuService.ListChats(ctx)
+	if err != nil {
+		return &MCPToolResult{
+			Content: []MCPContent{{Type: "text", Text: "获取私信会话失败: " + err.Error()}},
+			IsError: true,
+		}
+	}
+
+	return marshalMCPResult(result, "获取私信会话")
+}
+
+// handleGetChatMessages 获取私信内容
+func (s *AppServer) handleGetChatMessages(ctx context.Context, userID string) *MCPToolResult {
+	logrus.Infof("MCP: 获取私信内容 user=%s", userID)
+
+	result, err := s.xiaohongshuService.GetChatMessages(ctx, userID)
+	if err != nil {
+		return &MCPToolResult{
+			Content: []MCPContent{{Type: "text", Text: "获取私信内容失败: " + err.Error()}},
+			IsError: true,
+		}
+	}
+
+	return marshalMCPResult(result, "获取私信内容")
+}
+
+// handleSendChatMessage 发送私信
+func (s *AppServer) handleSendChatMessage(ctx context.Context, userID, content string) *MCPToolResult {
+	logrus.Infof("MCP: 发送私信 user=%s", userID)
+
+	result, err := s.xiaohongshuService.SendChatMessage(ctx, userID, content)
+	if err != nil {
+		return &MCPToolResult{
+			Content: []MCPContent{{Type: "text", Text: "发送私信失败: " + err.Error()}},
+			IsError: true,
+		}
+	}
+
+	return marshalMCPResult(result, "发送私信")
+}
+
 // marshalMCPResult 把结果序列化成 MCP 文本内容。
 func marshalMCPResult(result any, action string) *MCPToolResult {
 	jsonData, err := json.MarshalIndent(result, "", "  ")

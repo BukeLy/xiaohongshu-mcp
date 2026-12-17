@@ -86,7 +86,8 @@ func TestNotificationToolsRegistered(t *testing.T) {
 		names[tool.Name] = true
 	}
 
-	for _, want := range []string{"get_unread_count", "list_notifications", "reply_notification", "like_notification"} {
+	for _, want := range []string{"get_unread_count", "list_notifications", "reply_notification", "like_notification",
+		"list_my_notes", "list_chats", "get_chat_messages", "send_chat_message"} {
 		assert.True(t, names[want], "工具 %s 应已注册", want)
 	}
 }
