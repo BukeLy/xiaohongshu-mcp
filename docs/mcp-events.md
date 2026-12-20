@@ -19,6 +19,8 @@
 
 投递服务接收已签名的 POST。它必须验证 Bearer、限制 `X-MCP-Callback` 为允许的 HTTPS 目标并禁用重定向。仅转发原始请求体、Content-Type、三个 webhook 签名相关请求头及 X-MCP-Subscription-Id。不得转发授权头或记录请求头。返回回调状态和验证响应，签名密钥始终留在 MCP 服务。
 
+使用 [ChatGPT 投递服务](../deploy/events/server.mjs) 时，选择可访问回调端的云端环境，通过 Node.js 24 运行 `node deploy/events/server.mjs`。它监听 8080，提供 `GET /health` 和 `POST /deliver`。在 HTTPS 入口仅允许 MCP 主机出站 IP，设置 `DELIVERY_TOKEN` 为独立的 32 字节随机数（64 位小写十六进制）。在 MCP 端用相同值配置 `MCP_EVENTS_DISPATCH_TOKEN`，投递 URL 指向该入口的 `/deliver`，回调主机限定为 `connectors.api.openai.com`。部署前运行 `node --test deploy/events/server.test.mjs`，验证接收方收到原始字节和签名。
+
 测试实例使用独立路由、密钥和数据卷。回调地址、密钥、请求体都不得写入日志。停止实例后才能迁移状态。更改账号、测试对象或接收域名时使用新状态文件。
 
 ## 接收和回复
