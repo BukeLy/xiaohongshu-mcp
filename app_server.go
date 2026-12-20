@@ -15,6 +15,7 @@ import (
 
 // AppServer 应用服务器结构体，封装所有服务和处理器
 type AppServer struct {
+	events             *eventServer
 	xiaohongshuService *XiaohongshuService
 	mcpServer          *mcp.Server
 	router             *gin.Engine
@@ -37,6 +38,16 @@ func NewAppServer(xiaohongshuService *XiaohongshuService, authToken string) *App
 
 // Start 启动服务器
 func (s *AppServer) Start(port string) error {
+	events, err := newEvents(s.authToken)
+	if err != nil {
+		return err
+	}
+	s.events = events
+	if events != nil {
+		worker, stop := context.WithCancel(context.Background())
+		defer stop()
+		go events.run(worker)
+	}
 	s.router = setupRoutes(s)
 
 	s.httpServer = &http.Server{
