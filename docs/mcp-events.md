@@ -1,6 +1,6 @@
 # 私信事件
 
-通过 Streamable HTTP 的 `initialize` 和 `events/list` 发现 `message.received`。每个实例仅供一个受信任的账号主体使用，允许一个活动订阅。网关必须限制该主体的访问，撤销授权前先取消订阅。共享上游 Bearer 的多个客户端无法区分彼此。
+通过 `initialize` 或 MCP 2.0 的 `server/discover` 查看事件能力，再用 `events/list` 发现 `message.received`。每个实例仅供一个受信任的账号主体使用，允许一个活动订阅。网关必须限制该主体的访问，撤销授权前先取消订阅。共享上游 Bearer 的多个客户端无法区分彼此。
 
 ## 部署
 
@@ -14,6 +14,10 @@
 | MCP_EVENTS_ACCOUNT | 登录账号的 user_id |
 | MCP_EVENTS_HOST | 经核实的回调主机全名，仅允许 HTTPS 默认端口 |
 | MCP_EVENTS_PEER | 可选，测试时限定一个对方 user_id，限制事件和私信发送 |
+| MCP_EVENTS_DISPATCH_URL | 可选，独立投递服务的固定 HTTPS 入口，默认直连回调 |
+| MCP_EVENTS_DISPATCH_TOKEN | 仅与投递入口配对设置，使用独立 Bearer |
+
+投递服务接收已签名的 POST。它必须验证 Bearer、限制 `X-MCP-Callback` 为允许的 HTTPS 目标并禁用重定向。仅转发原始请求体、Content-Type、三个 webhook 签名相关请求头及 X-MCP-Subscription-Id。不得转发授权头或记录请求头。返回回调状态和验证响应，签名密钥始终留在 MCP 服务。
 
 测试实例使用独立路由、密钥和数据卷。回调地址、密钥、请求体都不得写入日志。停止实例后才能迁移状态。更改账号、测试对象或接收域名时使用新状态文件。
 

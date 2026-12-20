@@ -25,6 +25,8 @@ type hookTransport func(*http.Request) (*http.Response, error)
 func (f hookTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
 func TestEventLifecycle(t *testing.T) {
+	t.Setenv("MCP_EVENTS_DISPATCH_URL", "")
+	t.Setenv("MCP_EVENTS_DISPATCH_TOKEN", "")
 	key := bytes.Repeat([]byte{7}, 32)
 	encoded := base64.StdEncoding.EncodeToString(key)
 	t.Setenv("MCP_EVENTS_FILE", filepath.Join(t.TempDir(), "events"))
@@ -142,6 +144,103 @@ func TestCallbackBoundary(t *testing.T) {
 	for _, u := range []string{"http://example.org", "https://example.org@localhost", "https://example.org:80", "https://example.org.evil"} {
 		require.False(t, validCallback(u, "example.org"))
 	}
+}
+
+func TestEventRefreshAndExpiry(t *testing.T) {
+	t.Setenv("MCP_EVENTS_FILE", filepath.Join(t.TempDir(), "events"))
+	t.Setenv("MCP_EVENTS_ACCOUNT", "owner")
+	t.Setenv("MCP_EVENTS_PEER", "peer")
+	t.Setenv("MCP_EVENTS_HOST", "receiver.example")
+	t.Setenv("MCP_EVENTS_DISPATCH_URL", "")
+	t.Setenv("MCP_EVENTS_DISPATCH_TOKEN", "")
+	t.Setenv("MCP_EVENTS_KEY", base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{1}, 32)))
+	e, err := newEvents("token")
+	require.NoError(t, err)
+	var verifications int
+	var signatures []string
+	status := http.StatusRequestEntityTooLarge
+	e.client.Transport = hookTransport(func(r *http.Request) (*http.Response, error) {
+		if strings.HasPrefix(r.Header.Get("webhook-id"), "verify_") {
+			verifications++
+			return &http.Response{StatusCode: 200, Body: r.Body}, nil
+		}
+		signatures = append(signatures, r.Header.Get("webhook-signature"))
+		return &http.Response{StatusCode: status, Body: http.NoBody}, nil
+	})
+	var p eventParams
+	p.Name = received
+	p.Delivery.Mode = "webhook"
+	p.Delivery.URL = "https://receiver.example/dm"
+	p.Delivery.Secret = base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{2}, 32))
+	result, fail := e.change(t.Context(), "events/subscribe", p)
+	require.Nil(t, fail)
+	start := e.sub.Start
+	p.Delivery.Secret = base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{3}, 32))
+	ttl := int64(120000)
+	p.TTL = &ttl
+	refresh, fail := e.change(t.Context(), "events/subscribe", p)
+	require.Nil(t, fail)
+	require.Equal(t, result["id"], refresh["id"])
+	require.Equal(t, 1, verifications)
+	require.Equal(t, start, e.sub.Start)
+	require.LessOrEqual(t, time.Until(e.sub.Expires), 2*time.Minute)
+
+	c := xiaohongshu.Chat{UserID: "peer", LastMillis: start + 1, Unread: 1}
+	now := time.UnixMilli(start + 10)
+	run := func(when time.Time) { require.NoError(t, e.process(t.Context(), e.sub, []xiaohongshu.Chat{c}, when)) }
+	run(now)
+	require.Empty(t, e.sub.Pending)
+	run(now.Add(time.Minute))
+	require.Len(t, signatures, 1)
+	require.Len(t, strings.Fields(signatures[0]), 2)
+	c.LastMillis++
+	run(e.sub.Expires)
+	require.Len(t, signatures, 1)
+	t.Setenv("MCP_EVENTS_ACCOUNT", "other")
+	_, err = newEvents("token")
+	require.Error(t, err)
+	status = http.StatusGone
+	run(now)
+	require.Nil(t, e.sub)
+}
+
+func TestEventDispatch(t *testing.T) {
+	t.Setenv("MCP_EVENTS_FILE", filepath.Join(t.TempDir(), "events"))
+	t.Setenv("MCP_EVENTS_ACCOUNT", "owner")
+	t.Setenv("MCP_EVENTS_HOST", "receiver.example")
+	t.Setenv("MCP_EVENTS_KEY", base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{1}, 32)))
+	t.Setenv("MCP_EVENTS_DISPATCH_TOKEN", "dispatch-token")
+	for _, invalid := range []string{"", "http://dispatch.example", "https://user@dispatch.example", "https://dispatch.example/send?token=abc"} {
+		t.Setenv("MCP_EVENTS_DISPATCH_URL", invalid)
+		_, err := newEvents("upstream")
+		require.Error(t, err)
+	}
+	const endpoint = "https://dispatch.example:8443/deliver"
+	t.Setenv("MCP_EVENTS_DISPATCH_URL", endpoint)
+	e, err := newEvents("upstream")
+	require.NoError(t, err)
+	s := &subscription{ID: "sub", URL: "https://receiver.example/subscribe", Key: bytes.Repeat([]byte{3}, 32)}
+	body := []byte(`{"type":"verification","challenge":"test"}`)
+	calls := 0
+	e.client.Transport = hookTransport(func(r *http.Request) (*http.Response, error) {
+		calls++
+		require.Equal(t, endpoint, r.URL.String())
+		require.Equal(t, s.URL, r.Header.Get("X-MCP-Callback"))
+		require.Equal(t, "Bearer dispatch-token", r.Header.Get("Authorization"))
+		require.Equal(t, "sub", r.Header.Get("X-MCP-Subscription-ID"))
+		require.NotEmpty(t, r.Header.Get("webhook-signature"))
+		b, err := io.ReadAll(r.Body)
+		require.NoError(t, err)
+		require.Equal(t, body, b)
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(bytes.NewReader(body))}, nil
+	})
+	status, resp := e.post(t.Context(), s, "id", body)
+	require.Equal(t, 200, status)
+	require.Equal(t, body, resp)
+	s.URL = "https://untrusted.example/subscribe"
+	status, _ = e.post(t.Context(), s, "id", body)
+	require.Zero(t, status)
+	require.Equal(t, 1, calls)
 }
 
 func TestEventDiscovery(t *testing.T) {

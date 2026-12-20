@@ -67,7 +67,11 @@ func (e *eventServer) post(ctx context.Context, s *subscription, id string, body
 	if !validCallback(s.URL, e.host) {
 		return 0, nil
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, s.URL, bytes.NewReader(body))
+	endpoint := s.URL
+	if e.dispatchURL != "" {
+		endpoint = e.dispatchURL
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
 	if err != nil {
 		return 0, nil
 	}
@@ -87,6 +91,11 @@ func (e *eventServer) post(ctx context.Context, s *subscription, id string, body
 	req.Header.Set("webhook-timestamp", ts)
 	req.Header.Set("webhook-signature", sig)
 	req.Header.Set("X-MCP-Subscription-Id", s.ID)
+	// 独立投递服务只接触签名后的请求，回调地址不进入访问日志。
+	if e.dispatchURL != "" {
+		req.Header.Set("Authorization", "Bearer "+e.dispatchToken)
+		req.Header.Set("X-MCP-Callback", s.URL)
+	}
 	resp, err := e.client.Do(req)
 	if err != nil {
 		return 0, nil

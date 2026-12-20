@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"sync"
@@ -42,11 +43,12 @@ type subscription struct {
 
 // 每个实例只服务一个账号和一个接管任务。
 type eventServer struct {
-	mu                        sync.Mutex
-	account, peer, host, path string
-	box                       cipher.AEAD
-	client                    *http.Client
-	sub                       *subscription
+	mu                         sync.Mutex
+	account, peer, host, path  string
+	dispatchURL, dispatchToken string
+	box                        cipher.AEAD
+	client                     *http.Client
+	sub                        *subscription
 }
 
 func newEvents(token string) (*eventServer, error) {
@@ -58,6 +60,14 @@ func newEvents(token string) (*eventServer, error) {
 	key, err := base64.StdEncoding.DecodeString(os.Getenv("MCP_EVENTS_KEY"))
 	if err != nil || len(key) != 32 || token == "" || e.account == "" || e.host == "" {
 		return nil, errors.New("MCP Events 配置不完整")
+	}
+	e.dispatchURL = os.Getenv("MCP_EVENTS_DISPATCH_URL")
+	e.dispatchToken = os.Getenv("MCP_EVENTS_DISPATCH_TOKEN")
+	if e.dispatchURL != "" || e.dispatchToken != "" {
+		u, err := url.Parse(e.dispatchURL)
+		if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.Fragment != "" || u.RawQuery != "" || e.dispatchToken == "" {
+			return nil, errors.New("MCP Events 投递服务配置无效")
+		}
 	}
 	block, err := aes.NewCipher(key)
 	if err != nil {
