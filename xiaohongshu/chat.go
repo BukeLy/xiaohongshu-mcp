@@ -30,6 +30,7 @@ const (
 
 // Chat 一个私聊会话。
 type Chat struct {
+	LastMillis  int64  `json:"last_message_ms,omitempty"`
 	UserID      string `json:"user_id"`
 	Nickname    string `json:"nickname"`
 	LastMessage string `json:"last_message"`
@@ -56,9 +57,10 @@ type ChatMessage struct {
 
 // ChatHistory 与某人的最近私信，按时间从旧到新；没聊过时 Messages 为空。
 type ChatHistory struct {
-	UserID   string        `json:"user_id"`
-	Nickname string        `json:"nickname"`
-	Messages []ChatMessage `json:"messages"`
+	LatestSeq int           `json:"latest_seq,omitempty"`
+	UserID    string        `json:"user_id"`
+	Nickname  string        `json:"nickname"`
+	Messages  []ChatMessage `json:"messages"`
 }
 
 // ChatAction 私信相关动作。
@@ -161,6 +163,18 @@ func chatNickname(page *rod.Page) string {
 // Send 给 userID 发一条文字私信，没聊过的人也可以。重新读取历史记录确认送达后才算成功，
 // 返回发送后的会话。
 func (a *ChatAction) Send(ctx context.Context, userID, content string) (*ChatHistory, error) {
+	return a.SendReply(ctx, userID, content, 0, 0, "")
+}
+
+func (h *ChatHistory) canReply(seq int) bool {
+	if len(h.Messages) == 0 {
+		return false
+	}
+	last := h.Messages[len(h.Messages)-1]
+	return seq > 0 && last.seq == seq && !last.FromMe && !last.Revoked && last.Type == "text"
+}
+
+func (a *ChatAction) SendReply(ctx context.Context, userID, content string, at int64, seq int, account string) (*ChatHistory, error) {
 	content = strings.TrimSpace(content)
 	if content == "" {
 		return nil, fmt.Errorf("私信内容不能为空")
@@ -170,9 +184,22 @@ func (a *ChatAction) Send(ctx context.Context, userID, content string) (*ChatHis
 		return nil, fmt.Errorf("私信内容不能换行")
 	}
 
+	// 列表时间与历史消息时间来自不同接口，分别核对列表时间和会话序号。
+	if at != 0 || seq != 0 {
+		list, err := a.List(ctx)
+		if err != nil || at <= 0 || seq <= 0 || !slices.ContainsFunc(list.Chats, func(c Chat) bool { return c.UserID == userID && c.LastMillis == at }) {
+			return nil, fmt.Errorf("会话已变化，已停止回复")
+		}
+	}
 	before, err := a.History(ctx, userID)
 	if err != nil {
 		return nil, err
+	}
+	if at != 0 {
+		user, err := NewLogin(a.page).CurrentUser(ctx)
+		if err != nil || account == "" || user.UserID != account || !before.canReply(seq) {
+			return nil, fmt.Errorf("账号或最新来信不匹配，已停止回复")
+		}
 	}
 	if err := submitChatMessage(ctx, a.page, content); err != nil {
 		return nil, err
@@ -286,7 +313,7 @@ func buildChatList(chatsBody, unreadBody []byte) (*ChatList, error) {
 		list.Chats = append(list.Chats, Chat{
 			UserID: c.UserID, Nickname: c.Info.Nickname,
 			LastMessage: c.LastMessage, LastTime: chatTime(c.LastTime),
-			Unread: unread.Users[c.UserID],
+			Unread: unread.Users[c.UserID], LastMillis: c.LastTime,
 		})
 	}
 	return list, nil
@@ -318,6 +345,7 @@ func buildChatHistory(userID string, body []byte) (*ChatHistory, error) {
 		}
 		msg.Type, msg.Text = parseChatContent(m.Content)
 		history.Messages = append(history.Messages, msg)
+		history.LatestSeq = max(history.LatestSeq, m.StoreID)
 	}
 	slices.SortFunc(history.Messages, func(a, b ChatMessage) int { return cmp.Compare(a.seq, b.seq) })
 	return history, nil

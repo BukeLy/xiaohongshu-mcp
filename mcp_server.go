@@ -137,8 +137,10 @@ type ChatMessagesArgs struct {
 
 // SendChatMessageArgs 发送私信参数
 type SendChatMessageArgs struct {
-	UserID  string `json:"user_id" jsonschema:"对方的用户ID，从 list_chats、list_notifications 或笔记评论里获取"`
-	Content string `json:"content" jsonschema:"文字内容，不能换行"`
+	ReplyToSeq int    `json:"reply_to_seq,omitempty" jsonschema:"事件回复必填，传入 get_chat_messages 的 latest_seq"`
+	ReplyToMS  int64  `json:"reply_to_ms,omitempty" jsonschema:"事件回复必填，原样传入 last_message_ms，最新来信变化时停止发送"`
+	UserID     string `json:"user_id" jsonschema:"对方的用户ID，从 list_chats、list_notifications 或笔记评论里获取"`
+	Content    string `json:"content" jsonschema:"文字内容，不能换行"`
 }
 
 // LikeNotificationArgs 通知点赞参数
@@ -679,7 +681,7 @@ func registerTools(server *mcp.Server, appServer *AppServer) {
 			},
 		},
 		withPanicRecovery("send_chat_message", func(ctx context.Context, req *mcp.CallToolRequest, args SendChatMessageArgs) (*mcp.CallToolResult, any, error) {
-			result := appServer.handleSendChatMessage(ctx, args.UserID, args.Content)
+			result := appServer.handleSendChatMessage(ctx, args)
 			return convertToMCPResult(result), nil, nil
 		}),
 	)
