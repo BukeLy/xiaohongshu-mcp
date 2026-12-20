@@ -43,29 +43,13 @@ type subscription struct {
 
 // 每个实例只服务一个账号和一个接管任务。
 type eventServer struct {
-	mu                        sync.Mutex
-	account, peer, host, path string
-	primary, fallback         deliveryService
-	cancelDelivery            context.CancelFunc
-	box                       cipher.AEAD
-	client                    *http.Client
-	sub                       *subscription
-}
-
-type deliveryService struct {
-	url, token string
-}
-
-func deliveryFromEnv(prefix string) (deliveryService, error) {
-	d := deliveryService{os.Getenv(prefix + "_URL"), os.Getenv(prefix + "_TOKEN")}
-	if d.url == "" && d.token == "" {
-		return d, nil
-	}
-	u, err := url.Parse(d.url)
-	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.Fragment != "" || u.RawQuery != "" || d.token == "" {
-		return deliveryService{}, errors.New(prefix + " 投递服务配置无效")
-	}
-	return d, nil
+	mu                         sync.Mutex
+	account, peer, host, path  string
+	dispatchURL, dispatchToken string
+	cancelDelivery             context.CancelFunc
+	box                        cipher.AEAD
+	client                     *http.Client
+	sub                        *subscription
 }
 
 func newEvents(token string) (*eventServer, error) {
@@ -78,14 +62,13 @@ func newEvents(token string) (*eventServer, error) {
 	if err != nil || len(key) != 32 || token == "" || e.account == "" || e.host == "" {
 		return nil, errors.New("MCP Events 配置不完整")
 	}
-	if e.primary, err = deliveryFromEnv("MCP_EVENTS_DISPATCH"); err != nil {
-		return nil, err
-	}
-	if e.fallback, err = deliveryFromEnv("MCP_EVENTS_FALLBACK"); err != nil {
-		return nil, err
-	}
-	if e.fallback.url != "" && (e.primary.url == "" || e.primary.url == e.fallback.url || e.primary.token == e.fallback.token) {
-		return nil, errors.New("备用投递服务需要独立入口和凭证")
+	e.dispatchURL = os.Getenv("MCP_EVENTS_DISPATCH_URL")
+	e.dispatchToken = os.Getenv("MCP_EVENTS_DISPATCH_TOKEN")
+	if e.dispatchURL != "" || e.dispatchToken != "" {
+		u, err := url.Parse(e.dispatchURL)
+		if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.Fragment != "" || u.RawQuery != "" || e.dispatchToken == "" {
+			return nil, errors.New("MCP Events 投递服务配置无效")
+		}
 	}
 	block, err := aes.NewCipher(key)
 	if err != nil {
@@ -197,14 +180,14 @@ func (e *eventServer) poll(ctx context.Context) {
 	if chats == nil {
 		return
 	}
-	ctx, cancel := context.WithTimeout(ctx, 105*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()
 	if err := e.process(ctx, s, chats, time.Now().UTC()); err != nil {
 		logrus.Warn("私信事件状态保存失败")
 	}
 }
 
-// 在联网投递前释放浏览器名额，避免等待冷启动时占用标签页。
+// 在联网投递前释放浏览器名额。
 func (e *eventServer) readChats(ctx context.Context) []xiaohongshu.Chat {
 	ctx, cancel := context.WithTimeout(ctx, 50*time.Second)
 	defer cancel()
