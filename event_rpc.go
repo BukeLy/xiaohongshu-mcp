@@ -14,6 +14,8 @@ import (
 	"net/http/httptest"
 	"strings"
 	"time"
+
+	"github.com/sirupsen/logrus"
 )
 
 type object = map[string]any
@@ -45,8 +47,11 @@ func (e *eventServer) change(ctx context.Context, method string, p eventParams) 
 	defer e.mu.Unlock()
 	failed := object{"code": -32603, "message": "Cannot persist subscription"}
 	if method == "events/unsubscribe" {
-		if e.sub != nil && e.sub.ID == id && e.save(nil) != nil {
-			return nil, failed
+		if e.sub != nil && e.sub.ID == id {
+			if e.save(nil) != nil {
+				return nil, failed
+			}
+			logrus.Info("私信事件订阅已取消")
 		}
 		return object{}, nil
 	}
@@ -73,6 +78,7 @@ func (e *eventServer) change(ctx context.Context, method string, p eventParams) 
 		status, data := e.post(ctx, &s, "verify_"+rand.Text(), body)
 		var echo struct{ Challenge string }
 		if status < 200 || status >= 300 || json.Unmarshal(data, &echo) != nil || subtle.ConstantTimeCompare([]byte(challenge), []byte(echo.Challenge)) != 1 {
+			logrus.Warnf("私信事件回调验证失败 http=%d", status)
 			reason := "challenge_failed"
 			if status == 0 {
 				reason = "connection_refused"
@@ -89,10 +95,11 @@ func (e *eventServer) change(ctx context.Context, method string, p eventParams) 
 	if e.save(&s) != nil {
 		return nil, failed
 	}
+	logrus.Infof("私信事件订阅已保存 expires=%s", s.Expires.Format(time.RFC3339))
 	return object{"id": id, "refreshBefore": s.Expires, "cursor": nil, "truncated": false}, nil
 }
 
-// SDK 尚未注册 Events。仅扩展初始化结果，普通工具请求交给原处理器。
+// SDK 尚未注册 Events。扩展两种协议的能力发现，普通工具请求交给原处理器。
 func (e *eventServer) wrap(next http.Handler) http.Handler {
 	if e == nil {
 		return next
@@ -119,7 +126,7 @@ func (e *eventServer) wrap(next http.Handler) http.Handler {
 		}
 		out := object{"jsonrpc": "2.0", "id": req.ID}
 		switch req.Method {
-		case "initialize":
+		case "initialize", "server/discover":
 			rec := httptest.NewRecorder()
 			next.ServeHTTP(rec, r)
 			for k, v := range rec.Header() {
@@ -158,6 +165,9 @@ func (e *eventServer) wrap(next http.Handler) http.Handler {
 		default:
 			next.ServeHTTP(w, r)
 			return
+		}
+		if result, ok := out["result"].(object); ok && r.Header.Get("MCP-Protocol-Version") == "2026-07-28" {
+			result["resultType"] = "complete"
 		}
 		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(out)

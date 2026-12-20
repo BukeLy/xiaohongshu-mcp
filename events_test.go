@@ -143,3 +143,52 @@ func TestCallbackBoundary(t *testing.T) {
 		require.False(t, validCallback(u, "example.org"))
 	}
 }
+
+func TestEventDiscovery(t *testing.T) {
+	app := NewAppServer(NewXiaohongshuService(), "token")
+	app.events = &eventServer{}
+	router := setupRoutes(app)
+	for _, method := range []string{"server/discover", "events/list"} {
+		t.Run(method, func(t *testing.T) {
+			params := object{"_meta": object{
+				"io.modelcontextprotocol/protocolVersion":    "2026-07-28",
+				"io.modelcontextprotocol/clientCapabilities": object{},
+				"io.modelcontextprotocol/clientInfo":         object{"name": "client", "version": "1"},
+			}}
+			body, err := json.Marshal(object{"jsonrpc": "2.0", "method": method, "id": "discovery", "params": params})
+			require.NoError(t, err)
+			post := func(token string) *httptest.ResponseRecorder {
+				req := httptest.NewRequest("POST", "/mcp", bytes.NewReader(body))
+				req.Header.Set("Authorization", "Bearer "+token)
+				req.Header.Set("Content-Type", "application/json")
+				req.Header.Set("Accept", "application/json, text/event-stream")
+				req.Header.Set("MCP-Protocol-Version", "2026-07-28")
+				req.Header.Set("Mcp-Method", method)
+				w := httptest.NewRecorder()
+				router.ServeHTTP(w, req)
+				return w
+			}
+			require.Equal(t, http.StatusUnauthorized, post("other").Code)
+			w := post("token")
+			require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+			var response struct {
+				ID     string
+				Result struct {
+					Capabilities object
+					ResultType   string
+					Events       []struct{ Name string }
+				}
+			}
+			require.NoError(t, json.Unmarshal(w.Body.Bytes(), &response))
+			require.Equal(t, "discovery", response.ID)
+			require.Equal(t, "complete", response.Result.ResultType)
+			if method == "server/discover" {
+				require.Contains(t, response.Result.Capabilities, "events")
+				require.Contains(t, response.Result.Capabilities, "tools")
+			} else {
+				require.Len(t, response.Result.Events, 1)
+				require.Equal(t, received, response.Result.Events[0].Name)
+			}
+		})
+	}
+}

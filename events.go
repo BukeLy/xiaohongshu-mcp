@@ -240,6 +240,7 @@ func (e *eventServer) process(ctx context.Context, current *subscription, chats 
 		eid := eventID(e.account, id, p.At)
 		body, _ := json.Marshal(map[string]any{"eventId": eid, "timestamp": time.UnixMilli(p.At).UTC(), "name": received, "cursor": nil, "data": map[string]any{"user_id": id, "last_message_ms": p.At}})
 		status, _ := e.post(ctx, &s, eid, body)
+		logrus.Infof("私信事件投递 id=%s attempt=%d http=%d", eid[:12], p.Attempts+1, status)
 		if status == 410 {
 			return e.save(nil)
 		}
