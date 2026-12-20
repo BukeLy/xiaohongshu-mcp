@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/base64"
@@ -14,6 +15,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/require"
@@ -25,6 +27,8 @@ type hookTransport func(*http.Request) (*http.Response, error)
 func (f hookTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
 func TestEventLifecycle(t *testing.T) {
+	t.Setenv("MCP_EVENTS_FALLBACK_URL", "")
+	t.Setenv("MCP_EVENTS_FALLBACK_TOKEN", "")
 	t.Setenv("MCP_EVENTS_DISPATCH_URL", "")
 	t.Setenv("MCP_EVENTS_DISPATCH_TOKEN", "")
 	key := bytes.Repeat([]byte{7}, 32)
@@ -147,6 +151,8 @@ func TestCallbackBoundary(t *testing.T) {
 }
 
 func TestEventRefreshAndExpiry(t *testing.T) {
+	t.Setenv("MCP_EVENTS_FALLBACK_URL", "")
+	t.Setenv("MCP_EVENTS_FALLBACK_TOKEN", "")
 	t.Setenv("MCP_EVENTS_FILE", filepath.Join(t.TempDir(), "events"))
 	t.Setenv("MCP_EVENTS_ACCOUNT", "owner")
 	t.Setenv("MCP_EVENTS_PEER", "peer")
@@ -205,6 +211,8 @@ func TestEventRefreshAndExpiry(t *testing.T) {
 }
 
 func TestEventDispatch(t *testing.T) {
+	t.Setenv("MCP_EVENTS_FALLBACK_URL", "")
+	t.Setenv("MCP_EVENTS_FALLBACK_TOKEN", "")
 	t.Setenv("MCP_EVENTS_FILE", filepath.Join(t.TempDir(), "events"))
 	t.Setenv("MCP_EVENTS_ACCOUNT", "owner")
 	t.Setenv("MCP_EVENTS_HOST", "receiver.example")
@@ -241,6 +249,137 @@ func TestEventDispatch(t *testing.T) {
 	status, _ = e.post(t.Context(), s, "id", body)
 	require.Zero(t, status)
 	require.Equal(t, 1, calls)
+	t.Setenv("MCP_EVENTS_FALLBACK_URL", "https://backup.example/deliver")
+	_, err = newEvents("upstream")
+	require.Error(t, err)
+	t.Setenv("MCP_EVENTS_FALLBACK_TOKEN", "dispatch-token")
+	_, err = newEvents("upstream")
+	require.Error(t, err)
+	t.Setenv("MCP_EVENTS_FALLBACK_TOKEN", "backup-token")
+	_, err = newEvents("upstream")
+	require.NoError(t, err)
+}
+
+func TestColdFallbackDelivery(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		e := &eventServer{host: "receiver.example", client: webhookClient(), primary: deliveryService{"https://primary.example/deliver", "first"}, fallback: deliveryService{"https://backup.example/deliver", "second"}}
+		s := &subscription{ID: "sub", URL: "https://receiver.example/subscribe", Key: bytes.Repeat([]byte{3}, 32)}
+		body := []byte(`{"name":"message.received"}`)
+		start := time.Now()
+		var signatures []string
+		probes := 0
+		e.client.Transport = hookTransport(func(r *http.Request) (*http.Response, error) {
+			if r.Method == http.MethodGet {
+				probes++
+				require.Equal(t, "https://backup.example/health", r.URL.String())
+				require.Empty(t, r.Header.Get("Authorization"))
+				require.Empty(t, r.Header.Get("X-MCP-Callback"))
+				require.Empty(t, r.Header.Get("webhook-signature"))
+				require.Nil(t, r.Body)
+				if probes <= 2 {
+					<-r.Context().Done()
+					return nil, r.Context().Err()
+				}
+				time.Sleep(7 * time.Second)
+				return &http.Response{StatusCode: 200, Body: http.NoBody}, nil
+			}
+			require.Equal(t, "event", r.Header.Get("webhook-id"))
+			require.Equal(t, s.URL, r.Header.Get("X-MCP-Callback"))
+			b, err := io.ReadAll(r.Body)
+			require.NoError(t, err)
+			require.Equal(t, body, b)
+			signatures = append(signatures, r.Header.Get("webhook-signature"))
+			if len(signatures) == 1 {
+				require.Equal(t, e.primary.url, r.URL.String())
+				require.Equal(t, "Bearer first", r.Header.Get("Authorization"))
+				<-r.Context().Done()
+				return nil, r.Context().Err()
+			}
+			require.Equal(t, e.fallback.url, r.URL.String())
+			require.Equal(t, "Bearer second", r.Header.Get("Authorization"))
+			require.NoError(t, r.Context().Err())
+			return &http.Response{StatusCode: 204, Body: http.NoBody}, nil
+		})
+		status, _ := e.post(t.Context(), s, "event", body)
+		require.Equal(t, 204, status)
+		require.Equal(t, 3, probes)
+		require.Equal(t, 60*time.Second, time.Since(start))
+		require.Len(t, signatures, 2)
+		require.NotEqual(t, signatures[0], signatures[1])
+		for _, code := range []int{200, 400, 401, 403, 410, 413, 429, 503} {
+			calls := 0
+			e.client.Transport = hookTransport(func(r *http.Request) (*http.Response, error) {
+				if r.Method == http.MethodGet {
+					return &http.Response{StatusCode: 200, Body: http.NoBody}, nil
+				}
+				calls++
+				if calls == 1 {
+					return &http.Response{StatusCode: code, Body: http.NoBody}, nil
+				}
+				return &http.Response{StatusCode: 204, Body: http.NoBody}, nil
+			})
+			status, _ = e.post(t.Context(), s, "event", body)
+			if code == 503 {
+				require.Equal(t, 2, calls)
+				require.Equal(t, 204, status)
+			} else {
+				require.Equal(t, 1, calls)
+				require.Equal(t, code, status)
+			}
+		}
+	})
+}
+
+func TestUnsubscribeCancelsPendingDelivery(t *testing.T) {
+	t.Setenv("MCP_EVENTS_FILE", filepath.Join(t.TempDir(), "events"))
+	t.Setenv("MCP_EVENTS_ACCOUNT", "owner")
+	t.Setenv("MCP_EVENTS_PEER", "peer")
+	t.Setenv("MCP_EVENTS_HOST", "receiver.example")
+	t.Setenv("MCP_EVENTS_KEY", base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{3}, 32)))
+	t.Setenv("MCP_EVENTS_DISPATCH_URL", "https://primary.example/dispatch")
+	t.Setenv("MCP_EVENTS_DISPATCH_TOKEN", "first")
+	t.Setenv("MCP_EVENTS_FALLBACK_URL", "https://backup.example/dispatch")
+	t.Setenv("MCP_EVENTS_FALLBACK_TOKEN", "second")
+	e, err := newEvents("token")
+	require.NoError(t, err)
+	var p eventParams
+	p.Name = received
+	p.Delivery.Mode = "webhook"
+	p.Delivery.URL = "https://receiver.example/callback"
+	p.Delivery.Secret = base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{1}, 32))
+	e.client.Transport = hookTransport(func(r *http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: 200, Body: r.Body}, nil
+	})
+	_, failure := e.change(t.Context(), "events/subscribe", p)
+	require.Nil(t, failure)
+	started := make(chan struct{})
+	done := make(chan error, 1)
+	calls := 0
+	e.client.Transport = hookTransport(func(r *http.Request) (*http.Response, error) {
+		calls++
+		if calls == 1 {
+			close(started)
+		}
+		<-r.Context().Done()
+		return nil, r.Context().Err()
+	})
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	now := time.Now().Add(time.Second)
+	go func() {
+		done <- e.process(ctx, e.sub, []xiaohongshu.Chat{{UserID: "peer", LastMillis: now.UnixMilli(), Unread: 1}}, now)
+	}()
+	select {
+	case <-started:
+	case <-ctx.Done():
+		t.Fatal("未开始投递")
+	}
+	_, failure = e.change(ctx, "events/unsubscribe", p)
+	require.Nil(t, failure)
+	require.NoError(t, <-done)
+	require.NoError(t, ctx.Err())
+	require.Equal(t, 1, calls)
+	require.Nil(t, e.sub)
 }
 
 func TestEventDiscovery(t *testing.T) {

@@ -14,6 +14,8 @@ import (
 	"net/url"
 	"strconv"
 	"time"
+
+	"github.com/sirupsen/logrus"
 )
 
 // 只允许管理员配置的接收域名。连接时再检查实际 IP，保留原始 TLS 主机名。
@@ -40,7 +42,7 @@ func publicDestination(ip netip.Addr) bool {
 
 func webhookClient() *http.Client {
 	d := net.Dialer{}
-	return &http.Client{Timeout: 10 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	return &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 		Transport: &http.Transport{DisableKeepAlives: true, DialContext: func(ctx context.Context, network, address string) (net.Conn, error) {
 			host, port, err := net.SplitHostPort(address)
 			if err != nil {
@@ -67,9 +69,56 @@ func (e *eventServer) post(ctx context.Context, s *subscription, id string, body
 	if !validCallback(s.URL, e.host) {
 		return 0, nil
 	}
+	status, data := e.postTo(ctx, e.primary, s, id, body, 10*time.Second)
+	// 限流由队列退避。仅在网络、超时或服务端故障时切到备用入口。
+	if e.fallback.url == "" || ctx.Err() != nil || (status != 0 && status != 408 && status < 500) {
+		return status, data
+	}
+	logrus.Warnf("私信事件主投递失败，尝试备用入口 http=%d", status)
+	if !e.fallbackReady(ctx) {
+		return 0, nil
+	}
+	return e.postTo(ctx, e.fallback, s, id, body, 10*time.Second)
+}
+
+// 零副本启动可能超过 45 秒。只重试不含凭证和事件数据的健康检查，就绪后再签名。
+func (e *eventServer) fallbackReady(ctx context.Context) bool {
+	u, err := url.Parse(e.fallback.url)
+	if err != nil {
+		return false
+	}
+	ctx, stop := context.WithTimeout(ctx, 80*time.Second)
+	defer stop()
+	for delay := time.Second; ctx.Err() == nil; delay = min(8*time.Second, delay*2) {
+		probe, cancel := context.WithTimeout(ctx, 20*time.Second)
+		req, err := http.NewRequestWithContext(probe, http.MethodGet, u.JoinPath("..", "health").String(), nil)
+		if err != nil {
+			cancel()
+			return false
+		}
+		resp, err := e.client.Do(req)
+		if err == nil {
+			resp.Body.Close()
+		}
+		cancel()
+		if err == nil && resp.StatusCode < 500 && resp.StatusCode != http.StatusRequestTimeout {
+			return resp.StatusCode == http.StatusOK
+		}
+		select {
+		case <-ctx.Done():
+			return false
+		case <-time.After(delay):
+		}
+	}
+	return false
+}
+
+func (e *eventServer) postTo(ctx context.Context, service deliveryService, s *subscription, id string, body []byte, timeout time.Duration) (int, []byte) {
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
 	endpoint := s.URL
-	if e.dispatchURL != "" {
-		endpoint = e.dispatchURL
+	if service.url != "" {
+		endpoint = service.url
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
 	if err != nil {
@@ -92,8 +141,8 @@ func (e *eventServer) post(ctx context.Context, s *subscription, id string, body
 	req.Header.Set("webhook-signature", sig)
 	req.Header.Set("X-MCP-Subscription-Id", s.ID)
 	// 独立投递服务只接触签名后的请求，回调地址不进入访问日志。
-	if e.dispatchURL != "" {
-		req.Header.Set("Authorization", "Bearer "+e.dispatchToken)
+	if service.url != "" {
+		req.Header.Set("Authorization", "Bearer "+service.token)
 		req.Header.Set("X-MCP-Callback", s.URL)
 	}
 	resp, err := e.client.Do(req)

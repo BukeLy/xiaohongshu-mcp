@@ -16,6 +16,10 @@
 | MCP_EVENTS_PEER | 可选，测试时限定一个对方 user_id，限制事件和私信发送 |
 | MCP_EVENTS_DISPATCH_URL | 可选，独立投递服务的固定 HTTPS 入口，默认直连回调 |
 | MCP_EVENTS_DISPATCH_TOKEN | 仅与投递入口配对设置，使用独立 Bearer |
+| MCP_EVENTS_FALLBACK_URL | 可选，主投递服务连接失败、超时或返回 5xx 时使用的备用 HTTPS 入口 |
+| MCP_EVENTS_FALLBACK_TOKEN | 备用入口的独立 Bearer，不能与主入口共用 |
+
+主入口最多等待 10 秒。切到备用时，先向备用入口同级的 `GET /health` 发送无凭证、无正文的请求，最多等待 80 秒以容纳冷启动。返回 200 后再投递，沿用相同的事件 ID 和正文并重新签名。429 进入退避队列，410 停止订阅，413 停止重试该事件。关闭订阅会取消进行中的事件投递。
 
 投递服务接收已签名的 POST。它必须验证 Bearer、限制 `X-MCP-Callback` 为允许的 HTTPS 目标并禁用重定向。仅转发原始请求体、Content-Type、三个 webhook 签名相关请求头及 X-MCP-Subscription-Id。不得转发授权头或记录请求头。返回回调状态和验证响应，签名密钥始终留在 MCP 服务。
 

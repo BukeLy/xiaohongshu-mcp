@@ -43,12 +43,29 @@ type subscription struct {
 
 // 每个实例只服务一个账号和一个接管任务。
 type eventServer struct {
-	mu                         sync.Mutex
-	account, peer, host, path  string
-	dispatchURL, dispatchToken string
-	box                        cipher.AEAD
-	client                     *http.Client
-	sub                        *subscription
+	mu                        sync.Mutex
+	account, peer, host, path string
+	primary, fallback         deliveryService
+	cancelDelivery            context.CancelFunc
+	box                       cipher.AEAD
+	client                    *http.Client
+	sub                       *subscription
+}
+
+type deliveryService struct {
+	url, token string
+}
+
+func deliveryFromEnv(prefix string) (deliveryService, error) {
+	d := deliveryService{os.Getenv(prefix + "_URL"), os.Getenv(prefix + "_TOKEN")}
+	if d.url == "" && d.token == "" {
+		return d, nil
+	}
+	u, err := url.Parse(d.url)
+	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.Fragment != "" || u.RawQuery != "" || d.token == "" {
+		return deliveryService{}, errors.New(prefix + " 投递服务配置无效")
+	}
+	return d, nil
 }
 
 func newEvents(token string) (*eventServer, error) {
@@ -61,13 +78,14 @@ func newEvents(token string) (*eventServer, error) {
 	if err != nil || len(key) != 32 || token == "" || e.account == "" || e.host == "" {
 		return nil, errors.New("MCP Events 配置不完整")
 	}
-	e.dispatchURL = os.Getenv("MCP_EVENTS_DISPATCH_URL")
-	e.dispatchToken = os.Getenv("MCP_EVENTS_DISPATCH_TOKEN")
-	if e.dispatchURL != "" || e.dispatchToken != "" {
-		u, err := url.Parse(e.dispatchURL)
-		if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.Fragment != "" || u.RawQuery != "" || e.dispatchToken == "" {
-			return nil, errors.New("MCP Events 投递服务配置无效")
-		}
+	if e.primary, err = deliveryFromEnv("MCP_EVENTS_DISPATCH"); err != nil {
+		return nil, err
+	}
+	if e.fallback, err = deliveryFromEnv("MCP_EVENTS_FALLBACK"); err != nil {
+		return nil, err
+	}
+	if e.fallback.url != "" && (e.primary.url == "" || e.primary.url == e.fallback.url || e.primary.token == e.fallback.token) {
+		return nil, errors.New("备用投递服务需要独立入口和凭证")
 	}
 	block, err := aes.NewCipher(key)
 	if err != nil {
@@ -117,6 +135,9 @@ func (e *eventServer) save(s *subscription) error {
 	}
 	if err = os.Rename(f.Name(), e.path); err != nil {
 		return err
+	}
+	if s == nil && e.cancelDelivery != nil {
+		e.cancelDelivery()
 	}
 	e.sub = s
 	return nil
@@ -172,27 +193,52 @@ func (e *eventServer) poll(ctx context.Context) {
 		}
 		return
 	}
+	chats := e.readChats(ctx)
+	if chats == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(ctx, 105*time.Second)
+	defer cancel()
+	if err := e.process(ctx, s, chats, time.Now().UTC()); err != nil {
+		logrus.Warn("私信事件状态保存失败")
+	}
+}
+
+// 在联网投递前释放浏览器名额，避免等待冷启动时占用标签页。
+func (e *eventServer) readChats(ctx context.Context) []xiaohongshu.Chat {
 	ctx, cancel := context.WithTimeout(ctx, 50*time.Second)
 	defer cancel()
 	page, done, err := openReadPage(ctx, 1)
 	if err != nil {
 		logrus.Warn("私信事件页面不可用")
-		return
+		return nil
 	}
 	defer done()
 	list, err := xiaohongshu.NewChatAction(page).List(ctx)
 	if err != nil {
 		logrus.Warn("私信事件列表不可用")
-		return
+		return nil
 	}
 	user, err := xiaohongshu.NewLogin(page).CurrentUser(ctx)
 	if err != nil || user.UserID != e.account {
 		logrus.Warn("私信事件账号未确认")
-		return
+		return nil
 	}
-	if err = e.process(ctx, s, list.Chats, time.Now().UTC()); err != nil {
-		logrus.Warn("私信事件状态保存失败")
-	}
+	return list.Chats
+}
+
+// 单个轮询协程按序投递。等待回调时允许取消订阅和登记回复。
+func (e *eventServer) deliverLocked(ctx context.Context, s *subscription, id string, body []byte) int {
+	ctx, cancel := context.WithDeadline(ctx, s.Expires)
+	e.cancelDelivery = cancel
+	e.mu.Unlock()
+	defer func() {
+		cancel()
+		e.mu.Lock()
+		e.cancelDelivery = nil
+	}()
+	status, _ := e.post(ctx, s, id, body)
+	return status
 }
 
 func eventID(account, peer string, at int64) string {
@@ -249,8 +295,16 @@ func (e *eventServer) process(ctx context.Context, current *subscription, chats 
 		p := s.Pending[id]
 		eid := eventID(e.account, id, p.At)
 		body, _ := json.Marshal(map[string]any{"eventId": eid, "timestamp": time.UnixMilli(p.At).UTC(), "name": received, "cursor": nil, "data": map[string]any{"user_id": id, "last_message_ms": p.At}})
-		status, _ := e.post(ctx, &s, eid, body)
+		before := e.sub
+		status := e.deliverLocked(ctx, before, eid, body)
 		logrus.Infof("私信事件投递 id=%s attempt=%d http=%d", eid[:12], p.Attempts+1, status)
+		if e.sub != before {
+			if e.sub == nil || e.sub.ID != before.ID || e.sub.Start != before.Start || e.sub.Pending[id] != p {
+				return nil
+			}
+			// 续订或并发登记回复后，从最新快照确认这次投递。
+			s = *e.sub
+		}
 		if status == 410 {
 			return e.save(nil)
 		}
