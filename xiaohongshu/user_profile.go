@@ -125,8 +125,10 @@ func (u *UserProfileAction) extractUserProfileData(page *rod.Page, tab ProfileTa
 
 	// 组装响应
 	response := &UserProfileResponse{
-		UserBasicInfo: userPageData.BasicInfo,
-		Interactions:  userPageData.Interactions,
+		UserBasicInfo:     userPageData.BasicInfo,
+		Interactions:      userPageData.Interactions,
+		FeedsScope:        "loaded_snapshot",
+		FeedsCompleteness: "unknown",
 	}
 
 	// 每个 tab 的内容存在各自的下标里，只取当前 tab 的，避免混入其他 tab
