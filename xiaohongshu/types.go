@@ -248,31 +248,39 @@ type DetailImageInfo struct {
 
 // CommentList 表示评论列表
 type CommentList struct {
-	List    []Comment `json:"list"`
-	Cursor  string    `json:"cursor"`
-	HasMore bool      `json:"hasMore"`
+	List                []Comment `json:"list"`
+	Cursor              string    `json:"cursor"`
+	HasMore             bool      `json:"hasMore"`
+	PaginationKnown     bool      `json:"pagination_known"`
+	Completeness        string    `json:"completeness"`
+	CompletenessReason  string    `json:"completeness_reason"`
+	RepliesCompleteness string    `json:"replies_completeness"`
+	hasMoreReported     bool
 }
 
 // Comment 表示单条评论
 type Comment struct {
-	ID              string    `json:"id"`
-	NoteID          string    `json:"noteId"`
-	Content         string    `json:"content"`
-	LikeCount       string    `json:"likeCount"`
-	CreateTime      int64     `json:"createTime"`
-	IPLocation      string    `json:"ipLocation"`
-	Liked           bool      `json:"liked"`
-	UserInfo        User      `json:"userInfo"`
-	SubCommentCount string    `json:"subCommentCount"`
-	SubComments     []Comment `json:"subComments"`
-	ShowTags        []string  `json:"showTags"`
+	ID                  string    `json:"id"`
+	NoteID              string    `json:"noteId"`
+	Content             string    `json:"content"`
+	LikeCount           string    `json:"likeCount"`
+	CreateTime          int64     `json:"createTime"`
+	IPLocation          string    `json:"ipLocation"`
+	Liked               bool      `json:"liked"`
+	UserInfo            User      `json:"userInfo"`
+	SubCommentCount     string    `json:"subCommentCount"`
+	SubComments         []Comment `json:"subComments"`
+	ShowTags            []string  `json:"showTags"`
+	RepliesCompleteness string    `json:"replies_completeness,omitempty"`
 }
 
 // UserProfileResponse 用户详情页完整响应
 type UserProfileResponse struct {
-	UserBasicInfo UserBasicInfo      `json:"userBasicInfo"`
-	Interactions  []UserInteractions `json:"interactions"`
-	Feeds         []Feed             `json:"feeds"`
+	UserBasicInfo     UserBasicInfo      `json:"userBasicInfo"`
+	Interactions      []UserInteractions `json:"interactions"`
+	Feeds             []Feed             `json:"feeds"`
+	FeedsScope        string             `json:"feeds_scope"`
+	FeedsCompleteness string             `json:"feeds_completeness"`
 }
 
 // UserPageData 用户的详细信息

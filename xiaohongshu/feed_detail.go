@@ -129,9 +129,11 @@ func (f *FeedDetailAction) GetFeedDetailWithConfig(ctx context.Context, feedID, 
 		return nil, err
 	}
 
+	loadFailed := false
 	if loadAllComments {
 		if err := f.loadAllCommentsWithConfig(ctx, page, config); err != nil {
 			logrus.Warnf("加载全部评论失败: %v", err)
+			loadFailed = true
 		}
 	}
 
@@ -140,7 +142,12 @@ func (f *FeedDetailAction) GetFeedDetailWithConfig(ctx context.Context, feedID, 
 		return nil, err
 	}
 
-	return f.extractFeedDetail(page, feedID)
+	result, err := f.extractFeedDetail(page, feedID)
+	if err != nil {
+		return nil, err
+	}
+	result.Comments.annotateCompleteness(loadFailed, feedID)
+	return result, nil
 }
 
 // ========== 评论加载器 ==========

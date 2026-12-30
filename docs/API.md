@@ -570,7 +570,11 @@ Content-Type: application/json
 - `comments.list[].subComments`: 子评论列表
 - `comments.list[].showTags`: 显示标签（如 "热评"）
 - `comments.cursor`: 分页游标
-- `comments.hasMore`: 是否有更多评论
+- `comments.hasMore`: 平台分页标记，只有 `pagination_known=true` 时可用。
+- `comments.completeness`: 当前已载入的平台状态报告的一级评论完整性：`complete`（明确的终页标记且列表结构有效）、`partial`（仍有更多或加载错误）、`unknown`（缺少可靠标记、列表异常或笔记 ID 不一致）。
+- `comments.completeness_reason`: 完整性原因，不根据互动总量或本地滚动次数猜测。
+- `comments.list[].replies_completeness`: 该一级评论的回复完整性；`comments.replies_completeness` 仅汇总已返回的一级评论，不代表未加载评论的回复。计数含义不明确、ID 重复（含跨一级评论）、笔记 ID 不一致时，相关回复完整性为 `unknown`，保留原始数据。
+- 用户主页 `feeds_scope=loaded_snapshot` 与 `feeds_completeness=unknown` 表示只返回当前已载入的页面内容，不代表全量作品。
 ```
 
 ---
