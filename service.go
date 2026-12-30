@@ -2,9 +2,11 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"os"
+	"sync"
 	"time"
 
 	"github.com/go-rod/rod"
@@ -17,6 +19,7 @@ import (
 
 // XiaohongshuService 小红书业务服务
 type XiaohongshuService struct {
+	chatMu sync.Mutex
 	logins loginSessions
 	writes recentWrites
 }
@@ -718,7 +721,10 @@ func (s *XiaohongshuService) GetChatMessages(ctx context.Context, userID string)
 }
 
 // SendChatMessage 发送一条文字私信
-func (s *XiaohongshuService) SendChatMessage(ctx context.Context, userID, content string) (*xiaohongshu.ChatHistory, error) {
+func (s *XiaohongshuService) SendChatMessage(ctx context.Context, args SendChatMessageArgs, account string) (*xiaohongshu.ChatHistory, error) {
+	s.chatMu.Lock()
+	defer s.chatMu.Unlock()
+	userID, content := args.UserID, args.Content
 	b, err := newBrowser(ctx)
 	if err != nil {
 		return nil, err
@@ -727,11 +733,14 @@ func (s *XiaohongshuService) SendChatMessage(ctx context.Context, userID, conten
 
 	action := xiaohongshu.NewChatAction(b.NewPage())
 
-	key := writeKey("chat", userID, content)
+	key := fmt.Sprintf("chat:%x", sha256.Sum256([]byte(writeKey(userID, content))))
+	if args.ReplyToMS > 0 {
+		key = eventID(account, userID, args.ReplyToMS)
+	}
 	if s.writes.seen(key) {
 		return action.History(ctx, userID)
 	}
-	history, err := action.Send(ctx, userID, content)
+	history, err := action.SendReply(ctx, userID, content, args.ReplyToMS, args.ReplyToSeq, account)
 	if err != nil {
 		return nil, err
 	}

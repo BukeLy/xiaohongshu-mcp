@@ -13,6 +13,15 @@ const (
 )
 
 // 响应结构按 2026-12 网页端「消息」页实测接口裁剪，内容为虚构。
+func TestReplyRequiresLatestInbound(t *testing.T) {
+	h := ChatHistory{Messages: []ChatMessage{{Type: "text", seq: 42}}}
+	require.True(t, h.canReply(42))
+	require.False(t, h.canReply(41))
+	h.Messages = append(h.Messages, ChatMessage{FromMe: true, Type: "text", seq: 43})
+	require.False(t, h.canReply(42))
+	require.False(t, h.canReply(43))
+}
+
 func TestBuildChatList(t *testing.T) {
 	list, err := buildChatList(
 		[]byte(`{"success":true,"data":{"total":2,"chats":[
@@ -21,7 +30,7 @@ func TestBuildChatList(t *testing.T) {
 		[]byte(`{"success":true,"data":{"user_chat_unread_counts":{"`+chatPeer+`":3}}}`))
 	require.NoError(t, err)
 	assert.Equal(t, &ChatList{Total: 2, Chats: []Chat{
-		{UserID: chatPeer, Nickname: "甲", LastMessage: "你好", LastTime: "2026-12-17 20:30", Unread: 3},
+		{UserID: chatPeer, Nickname: "甲", LastMessage: "你好", LastTime: "2026-12-17 20:30", Unread: 3, LastMillis: 1797510600000},
 		{UserID: chatMe, Nickname: "乙", LastMessage: "在吗"},
 	}}, list)
 }
@@ -32,6 +41,7 @@ func TestBuildChatHistory(t *testing.T) {
 		{"store_id":1,"sender_id":"`+chatPeer+`","receiver_id":"`+chatMe+`","content":"{\"content_type\":4,\"content\":\"{}\",\"front_chain\":\"系统提示\"}"},
 		{"store_id":2,"sender_id":"`+chatPeer+`","receiver_id":"`+chatMe+`","revoked":true,"content":"{\"content_type\":14,\"content\":\"{}\",\"front_chain\":\"[卡片]\"}"}]}}`))
 	require.NoError(t, err)
+	assert.Equal(t, 3, history.LatestSeq)
 	assert.Equal(t, []ChatMessage{
 		{Type: "notice", Text: "系统提示", seq: 1},
 		{Type: "other(14)", Text: "[卡片]", Revoked: true, seq: 2},

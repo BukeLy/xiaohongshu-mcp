@@ -875,7 +875,7 @@ func (s *AppServer) handleListChats(ctx context.Context) *MCPToolResult {
 
 // handleGetChatMessages 获取私信内容
 func (s *AppServer) handleGetChatMessages(ctx context.Context, userID string) *MCPToolResult {
-	logrus.Infof("MCP: 获取私信内容 user=%s", userID)
+	logrus.Info("MCP: 获取私信内容")
 
 	result, err := s.xiaohongshuService.GetChatMessages(ctx, userID)
 	if err != nil {
@@ -889,10 +889,23 @@ func (s *AppServer) handleGetChatMessages(ctx context.Context, userID string) *M
 }
 
 // handleSendChatMessage 发送私信
-func (s *AppServer) handleSendChatMessage(ctx context.Context, userID, content string) *MCPToolResult {
-	logrus.Infof("MCP: 发送私信 user=%s", userID)
+func (s *AppServer) handleSendChatMessage(ctx context.Context, args SendChatMessageArgs) *MCPToolResult {
+	logrus.Info("MCP: 发送私信")
 
-	result, err := s.xiaohongshuService.SendChatMessage(ctx, userID, content)
+	account := ""
+	if (args.ReplyToMS != 0 || args.ReplyToSeq != 0) && (s.events == nil || args.ReplyToMS <= 0 || args.ReplyToSeq <= 0) {
+		return &MCPToolResult{Content: []MCPContent{{Type: "text", Text: "请核对事件订阅和回复参数"}}, IsError: true}
+	}
+	if s.events != nil {
+		account = s.events.account
+		if s.events.peer != "" && (args.UserID != s.events.peer || args.ReplyToMS <= 0) {
+			return &MCPToolResult{Content: []MCPContent{{Type: "text", Text: "隔离模式仅允许回复测试会话"}}, IsError: true}
+		}
+		if args.ReplyToMS != 0 && !s.events.claim(args.UserID, args.ReplyToMS) {
+			return &MCPToolResult{Content: []MCPContent{{Type: "text", Text: "事件已处理或失效，请核对会话，不要补发"}}, IsError: true}
+		}
+	}
+	result, err := s.xiaohongshuService.SendChatMessage(ctx, args, account)
 	if err != nil {
 		return &MCPToolResult{
 			Content: []MCPContent{{Type: "text", Text: "发送私信失败: " + err.Error()}},
